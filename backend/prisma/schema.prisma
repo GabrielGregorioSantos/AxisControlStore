@@ -1,0 +1,574 @@
+// AxisControl - Schema multi-tenant
+// by GregEstoque
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// =====================================================================
+// TENANT & USERS
+// =====================================================================
+
+model Tenant {
+  id          String   @id @default(uuid())
+  name        String
+  legalName   String?
+  cnpj        String?  @unique
+  email       String
+  phone       String?
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  users           User[]
+  categories      Category[]
+  brands          Brand[]
+  products        Product[]
+  stockMovements  StockMovement[]
+  suppliers       Supplier[]
+  customers       Customer[]
+  sales           Sale[]
+  financialEntries FinancialEntry[]
+  payables        Payable[]
+  receivables     Receivable[]
+  expenseCategories ExpenseCategory[]
+  employees       Employee[]
+  roles           Role[]
+  auditLogs       AuditLog[]
+
+  @@map("tenants")
+}
+
+enum UserRole {
+  OWNER
+  ADMIN
+  MANAGER
+  SELLER
+  STOCK
+  FINANCE
+  VIEWER
+}
+
+model User {
+  id        String   @id @default(uuid())
+  tenantId  String
+  name      String
+  email     String
+  password  String
+  role      UserRole @default(OWNER)
+  active    Boolean  @default(true)
+  lastLogin DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant         Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  stockMovements StockMovement[]
+  sales          Sale[]
+  employee       Employee?
+  auditLogs      AuditLog[]
+
+  @@unique([tenantId, email])
+  @@index([tenantId])
+  @@map("users")
+}
+
+model Role {
+  id          String   @id @default(uuid())
+  tenantId    String
+  name        String
+  description String?
+  permissions Json     // ex: { "products": ["read","write"], "sales": ["read"] }
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+  @@map("roles")
+}
+
+// =====================================================================
+// INVENTORY
+// =====================================================================
+
+model Category {
+  id          String   @id @default(uuid())
+  tenantId    String
+  name        String
+  description String?
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  products Product[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+  @@map("categories")
+}
+
+model Brand {
+  id        String   @id @default(uuid())
+  tenantId  String
+  name      String
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  products Product[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+  @@map("brands")
+}
+
+enum ProductStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum UnitOfMeasure {
+  UN
+  KG
+  G
+  L
+  ML
+  M
+  CM
+  M2
+  CX
+  PCT
+}
+
+model Product {
+  id              String        @id @default(uuid())
+  tenantId        String
+  sku             String
+  barcode         String?
+  name            String
+  description     String?
+  categoryId      String?
+  brandId         String?
+  costPrice       Decimal       @db.Decimal(14, 4) @default(0)
+  salePrice       Decimal       @db.Decimal(14, 4) @default(0)
+  profitMargin    Decimal       @db.Decimal(6, 2)  @default(0) // %
+  estimatedProfit Decimal       @db.Decimal(14, 4) @default(0)
+  stockQty        Decimal       @db.Decimal(14, 4) @default(0)
+  minStock        Decimal       @db.Decimal(14, 4) @default(0)
+  unit            UnitOfMeasure @default(UN)
+  color           String?
+  size            String?
+  variation       String?
+  // Fiscal (placeholder para NF-e futura)
+  ncm             String?
+  cfop            String?
+  cest            String?
+  status          ProductStatus @default(ACTIVE)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  tenant     Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  category   Category?       @relation(fields: [categoryId], references: [id])
+  brand      Brand?          @relation(fields: [brandId], references: [id])
+  images     ProductImage[]
+  movements  StockMovement[]
+  saleItems  SaleItem[]
+
+  @@unique([tenantId, sku])
+  @@index([tenantId])
+  @@index([tenantId, name])
+  @@index([tenantId, barcode])
+  @@map("products")
+}
+
+model ProductImage {
+  id        String   @id @default(uuid())
+  productId String
+  url       String
+  isPrimary Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId])
+  @@map("product_images")
+}
+
+enum MovementType {
+  IN          // entrada (compra/recebimento)
+  OUT         // saida (venda/uso)
+  ADJUSTMENT  // ajuste manual
+  RETURN_IN   // devolucao de cliente
+  RETURN_OUT  // devolucao para fornecedor
+  TRANSFER    // transferencia
+}
+
+model StockMovement {
+  id          String       @id @default(uuid())
+  tenantId    String
+  productId   String
+  userId      String?
+  supplierId  String?
+  saleId      String?
+  type        MovementType
+  quantity    Decimal      @db.Decimal(14, 4)
+  unitCost    Decimal?     @db.Decimal(14, 4)
+  reason      String?
+  notes       String?
+  createdAt   DateTime     @default(now())
+
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  product  Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  user     User?     @relation(fields: [userId], references: [id])
+  supplier Supplier? @relation(fields: [supplierId], references: [id])
+  sale     Sale?     @relation(fields: [saleId], references: [id])
+
+  @@index([tenantId])
+  @@index([tenantId, productId])
+  @@index([tenantId, createdAt])
+  @@map("stock_movements")
+}
+
+// =====================================================================
+// SUPPLIERS
+// =====================================================================
+
+enum PersonType {
+  PF
+  PJ
+}
+
+model Supplier {
+  id              String     @id @default(uuid())
+  tenantId        String
+  personType      PersonType @default(PJ)
+  companyName     String
+  tradeName       String?
+  responsibleName String?
+  document        String?    // CPF ou CNPJ
+  stateRegistration String?
+  email           String?
+  phone           String?
+  whatsapp        String?
+  zipCode         String?
+  address         String?
+  number          String?
+  complement      String?
+  district        String?
+  city            String?
+  state           String?
+  notes           String?
+  active          Boolean    @default(true)
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  tenant    Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  movements StockMovement[]
+  payables  Payable[]
+
+  @@index([tenantId])
+  @@index([tenantId, companyName])
+  @@map("suppliers")
+}
+
+// =====================================================================
+// CUSTOMERS
+// =====================================================================
+
+model Customer {
+  id                String     @id @default(uuid())
+  tenantId          String
+  personType        PersonType @default(PF)
+  name              String
+  document          String?    // CPF ou CNPJ
+  // PJ specific
+  legalName         String?
+  tradeName         String?
+  stateRegistration String?
+  // Contato
+  email             String?
+  phone             String?
+  whatsapp          String?
+  birthDate         DateTime?
+  // Endereco
+  zipCode           String?
+  address           String?
+  number            String?
+  complement        String?
+  district          String?
+  city              String?
+  state             String?
+  // Comercial
+  notes             String?
+  responsibleSellerId String?
+  active            Boolean    @default(true)
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  sales       Sale[]
+  receivables Receivable[]
+
+  @@index([tenantId])
+  @@index([tenantId, name])
+  @@map("customers")
+}
+
+// =====================================================================
+// SALES
+// =====================================================================
+
+enum PaymentMethod {
+  CASH
+  PIX
+  DEBIT_CARD
+  CREDIT_CARD
+  BANK_TRANSFER
+  BANK_SLIP
+  CHECK
+  STORE_CREDIT
+  OTHER
+}
+
+enum SaleStatus {
+  DRAFT
+  CONFIRMED
+  CANCELED
+  RETURNED
+}
+
+enum PaymentStatus {
+  PENDING
+  PARTIAL
+  PAID
+  OVERDUE
+  CANCELED
+}
+
+model Sale {
+  id            String        @id @default(uuid())
+  tenantId      String
+  saleNumber    Int
+  customerId    String?
+  sellerId      String?
+  saleDate      DateTime      @default(now())
+  status        SaleStatus    @default(CONFIRMED)
+  subtotal      Decimal       @db.Decimal(14, 2) @default(0)
+  discount      Decimal       @db.Decimal(14, 2) @default(0)
+  total         Decimal       @db.Decimal(14, 2) @default(0)
+  profit        Decimal       @db.Decimal(14, 2) @default(0)
+  paymentMethod PaymentMethod @default(CASH)
+  paymentStatus PaymentStatus @default(PAID)
+  installments  Int           @default(1)
+  notes         String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  tenant      Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer    Customer?       @relation(fields: [customerId], references: [id])
+  seller      User?           @relation(fields: [sellerId], references: [id])
+  items       SaleItem[]
+  movements   StockMovement[]
+  receivables Receivable[]
+
+  @@unique([tenantId, saleNumber])
+  @@index([tenantId])
+  @@index([tenantId, saleDate])
+  @@map("sales")
+}
+
+model SaleItem {
+  id          String  @id @default(uuid())
+  saleId      String
+  productId   String
+  quantity    Decimal @db.Decimal(14, 4)
+  unitPrice   Decimal @db.Decimal(14, 4)
+  unitCost    Decimal @db.Decimal(14, 4) @default(0)
+  discount    Decimal @db.Decimal(14, 2) @default(0)
+  total       Decimal @db.Decimal(14, 2)
+  profit      Decimal @db.Decimal(14, 2) @default(0)
+
+  sale    Sale    @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id])
+
+  @@index([saleId])
+  @@map("sale_items")
+}
+
+// =====================================================================
+// FINANCIAL
+// =====================================================================
+
+enum FinancialDirection {
+  IN
+  OUT
+}
+
+model ExpenseCategory {
+  id        String   @id @default(uuid())
+  tenantId  String
+  name      String
+  kind      String   @default("VARIABLE") // FIXED, VARIABLE, OPERATIONAL, SALARY, TAX, INVESTMENT, OTHER
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  tenant   Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  entries  FinancialEntry[]
+  payables Payable[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+  @@map("expense_categories")
+}
+
+model FinancialEntry {
+  id           String             @id @default(uuid())
+  tenantId     String
+  direction    FinancialDirection
+  description  String
+  amount       Decimal            @db.Decimal(14, 2)
+  date         DateTime           @default(now())
+  categoryId   String?
+  notes        String?
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+
+  tenant   Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  category ExpenseCategory? @relation(fields: [categoryId], references: [id])
+
+  @@index([tenantId])
+  @@index([tenantId, date])
+  @@map("financial_entries")
+}
+
+model Payable {
+  id          String        @id @default(uuid())
+  tenantId    String
+  supplierId  String?
+  categoryId  String?
+  description String
+  amount      Decimal       @db.Decimal(14, 2)
+  dueDate     DateTime
+  paidAt      DateTime?
+  status      PaymentStatus @default(PENDING)
+  notes       String?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  tenant   Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  supplier Supplier?        @relation(fields: [supplierId], references: [id])
+  category ExpenseCategory? @relation(fields: [categoryId], references: [id])
+
+  @@index([tenantId])
+  @@index([tenantId, status])
+  @@map("payables")
+}
+
+model Receivable {
+  id          String        @id @default(uuid())
+  tenantId    String
+  customerId  String?
+  saleId      String?
+  description String
+  amount      Decimal       @db.Decimal(14, 2)
+  dueDate     DateTime
+  paidAt      DateTime?
+  status      PaymentStatus @default(PENDING)
+  installmentNumber Int    @default(1)
+  notes       String?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer Customer? @relation(fields: [customerId], references: [id])
+  sale     Sale?     @relation(fields: [saleId], references: [id])
+
+  @@index([tenantId])
+  @@index([tenantId, status])
+  @@map("receivables")
+}
+
+// =====================================================================
+// EMPLOYEES
+// =====================================================================
+
+model Employee {
+  id           String   @id @default(uuid())
+  tenantId     String
+  userId       String?  @unique
+  name         String
+  document     String?
+  position     String?
+  phone        String?
+  email        String?
+  salary       Decimal? @db.Decimal(14, 2)
+  commission   Decimal? @db.Decimal(6, 2) // %
+  hiredAt      DateTime?
+  active       Boolean  @default(true)
+  notes        String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User?  @relation(fields: [userId], references: [id])
+
+  @@index([tenantId])
+  @@map("employees")
+}
+
+// =====================================================================
+// AUDIT LOG
+// =====================================================================
+
+enum AuditAction {
+  CREATE
+  UPDATE
+  DELETE
+  LOGIN
+  LOGOUT
+  LOGIN_FAILED
+  CANCEL
+  PAY
+  RECEIVE
+  ROLE_CHANGE
+  USER_DEACTIVATE
+  USER_ACTIVATE
+  PASSWORD_CHANGE
+  OTHER
+}
+
+model AuditLog {
+  id          String      @id @default(uuid())
+  tenantId    String?     // nullable: LOGIN_FAILED pode não ter tenant identificado
+  userId      String?     // nullable: ação anônima / sistema
+  userName    String?     // snapshot do nome (caso usuário seja deletado depois)
+  userEmail   String?     // snapshot do email
+  action      AuditAction
+  entityType  String      // ex: "Product", "Sale", "User", "Auth"
+  entityId    String?     // id do recurso afetado
+  entityLabel String?     // descrição amigável ex: "Produto XYZ (SKU 123)"
+  message     String?     // mensagem livre em PT-BR
+  before      Json?       // estado anterior (para UPDATE/DELETE)
+  after       Json?       // estado posterior (para CREATE/UPDATE)
+  ipAddress   String?
+  userAgent   String?
+  createdAt   DateTime    @default(now())
+
+  tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId])
+  @@index([tenantId, createdAt])
+  @@index([tenantId, action])
+  @@index([tenantId, entityType])
+  @@index([tenantId, userId])
+  @@map("audit_logs")
+}

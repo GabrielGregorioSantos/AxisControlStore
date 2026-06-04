@@ -1,0 +1,60 @@
+import { Request, Response } from "express";
+import { prisma } from "../../../config/prisma";
+import { asyncHandler } from "../../../shared/utils/asyncHandler";
+import { NotFoundError } from "../../../shared/errors/AppError";
+import {
+  createCategorySchema,
+  updateCategorySchema,
+} from "./category.schemas";
+
+export const categoryController = {
+  list: asyncHandler(async (req: Request, res: Response) => {
+    const q = (req.query.q as string | undefined)?.trim();
+    const data = await prisma.category.findMany({
+      where: {
+        tenantId: req.tenantId!,
+        ...(q ? { name: { contains: q, mode: "insensitive" } } : {}),
+      },
+      orderBy: { name: "asc" },
+    });
+    return res.json({ data });
+  }),
+
+  get: asyncHandler(async (req: Request, res: Response) => {
+    const item = await prisma.category.findFirst({
+      where: { id: req.params.id, tenantId: req.tenantId! },
+    });
+    if (!item) throw new NotFoundError("Categoria");
+    return res.json(item);
+  }),
+
+  create: asyncHandler(async (req: Request, res: Response) => {
+    const data = createCategorySchema.parse(req.body);
+    const item = await prisma.category.create({
+      data: { ...data, tenantId: req.tenantId! },
+    });
+    return res.status(201).json(item);
+  }),
+
+  update: asyncHandler(async (req: Request, res: Response) => {
+    const data = updateCategorySchema.parse(req.body);
+    const exists = await prisma.category.findFirst({
+      where: { id: req.params.id, tenantId: req.tenantId! },
+    });
+    if (!exists) throw new NotFoundError("Categoria");
+    const item = await prisma.category.update({
+      where: { id: req.params.id },
+      data,
+    });
+    return res.json(item);
+  }),
+
+  remove: asyncHandler(async (req: Request, res: Response) => {
+    const exists = await prisma.category.findFirst({
+      where: { id: req.params.id, tenantId: req.tenantId! },
+    });
+    if (!exists) throw new NotFoundError("Categoria");
+    await prisma.category.delete({ where: { id: req.params.id } });
+    return res.status(204).send();
+  }),
+};
